@@ -75,7 +75,12 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
                 "/api/households/shopping/items",
                 json={"shoppingListId": list_id, "note": item, "quantity": 0},
             )
-            return shape.shopping_item(result["createdItems"][0])
+            # Mealie merges an item identical to an unchecked one already on
+            # the list, so the row comes back in updatedItems, not createdItems.
+            items = (result.get("createdItems") or []) + (result.get("updatedItems") or [])
+            if not items:
+                return {"item": item, "note": "added, but Mealie returned no row to read back"}
+            return shape.shopping_item(items[0])
 
         notes = _batch(item, "item")
         result = await get_client().request(
@@ -83,8 +88,11 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
             "/api/households/shopping/items/create-bulk",
             json=[{"shoppingListId": list_id, "note": note, "quantity": 0} for note in notes],
         )
-        created = [shape.shopping_item(i) for i in result.get("createdItems") or []]
-        return {"items": created, "count": len(created)}
+        # A batch can both create and merge (into an existing unchecked row);
+        # both lists are real results, so count them both.
+        items = (result.get("createdItems") or []) + (result.get("updatedItems") or [])
+        shaped = [shape.shopping_item(i) for i in items]
+        return {"items": shaped, "count": len(shaped)}
 
     @mcp.tool
     async def update_shopping_item(

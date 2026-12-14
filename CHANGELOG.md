@@ -19,6 +19,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes `performTime`, so no tool changes. Mealie 3.33 replaces `orjson` to
   fix its security advisories; upgrading Mealie itself is recommended.
 
+### Fixed
+
+- `get_recipe` no longer exposes raw Mealie payloads through `full=true`; every
+  recipe response now follows the curated, token-efficient shape.
+- Taxonomy reads and creations now share one snapshot lock, preventing a stale
+  concurrent lookup from overwriting a newly created tag or category in cache.
+- Recipe IDs returned by Mealie are validated before they can enter a request
+  path, matching the existing slug and user-ID path protections.
+- `import_recipe_from_images` accepts at most ten files and 50 MiB total per
+  call, preventing an accidental multipart import from exhausting memory.
+- `MEALIE_URL` rejects embedded credentials, query strings, and fragments so
+  secrets cannot be repeated in connection errors or logs.
+- A plain date passed to `mark_recipe_made` is interpreted as local noon rather
+  than UTC noon, preserving its calendar date in UTC+13 and UTC+14.
+- `manage_taxonomy(items=[...])` is capped at 25 sequential writes per call,
+  matching its documented batch size and bounding partial-write runs.
+- `add_shopping_item` returns the existing row when Mealie merges an identical
+  unchecked item into it (`updatedItems`), instead of raising `IndexError` for
+  a write that succeeded. Batches now count merged rows too.
+- `mark_recipe_made` treats a bare date as noon UTC, so "made on Jan 2" no
+  longer records Jan 1 west of UTC, and treats a datetime with no zone as local
+  time rather than UTC, matching the meal-plan tools.
+- A write that times out now says the write may already have gone through, so
+  it cannot be mistaken for a safe failure and retried into a duplicate.
+- `delete_recipe` resolves the recipe ID fresh before its bulk fallback,
+  instead of using the five-minute slug cache, which could point at a
+  different recipe after a rename and slug reuse.
+- `manage_taxonomy` refuses a merge whose `item_id` and `merge_into` are the
+  same, rather than passing it to Mealie.
+- `suggest_recipes` keeps the foods Mealie knows when one name is unknown and
+  adds a note, instead of failing the call; `limit` is capped at 100 like
+  `search_recipes`.
+- Concurrent tag or category resolution creates a missing name once instead of
+  racing two POSTs.
+- `library_stats` returns an empty result for a resource with no items instead
+  of sweeping every recipe to count nothing.
+
 ## [0.5.0] - 2026-11-09
 
 ### Added

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -21,10 +21,22 @@ def _timestamp(when: str | None) -> str:
         dt = datetime.now(UTC)
     else:
         try:
-            dt = datetime.fromisoformat(when)
+            day = date.fromisoformat(when)
         except ValueError:
-            raise ToolError(f"when must be an ISO date or datetime (got {when!r})") from None
-        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+            day = None
+        if day is not None:
+            # Interpret a date in the host's local zone, like meal-plan dates.
+            # Local noon avoids DST transition gaps and preserves the calendar
+            # day even in UTC+13/+14.
+            dt = datetime.combine(day, time(12)).astimezone(UTC)
+        else:
+            try:
+                dt = datetime.fromisoformat(when)
+            except ValueError:
+                raise ToolError(f"when must be an ISO date or datetime (got {when!r})") from None
+            # A datetime with no zone is local time, as the meal-plan tools
+            # treat their dates. astimezone() attaches the local zone.
+            dt = dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

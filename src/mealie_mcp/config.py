@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from dotenv import find_dotenv, load_dotenv
 
@@ -90,6 +91,16 @@ class Config:
             raise ConfigError("MEALIE_URL is required (e.g. https://mealie.example.com)")
         if not url.startswith(("http://", "https://")):
             raise ConfigError(f"MEALIE_URL must start with http:// or https:// (got {url!r})")
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            raise ConfigError("MEALIE_URL must be a valid http(s) URL") from None
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ConfigError("MEALIE_URL must be a valid http(s) URL with a hostname")
+        if parsed.username is not None or parsed.password is not None:
+            raise ConfigError("MEALIE_URL must not contain embedded credentials")
+        if parsed.query or parsed.fragment:
+            raise ConfigError("MEALIE_URL must not contain a query string or fragment")
 
         token = (os.environ.get("MEALIE_API_TOKEN") or "").strip()
         if not token:
