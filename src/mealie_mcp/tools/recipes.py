@@ -21,6 +21,9 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 #: Ceiling on an uploaded image. Reading the file blocks the event loop, and
 #: no recipe photo is anywhere near this big.
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+#: Multipart AI imports retain every image in memory until the request ends.
+MAX_IMPORT_IMAGES = 10
+MAX_IMPORT_BYTES = 50 * 1024 * 1024
 
 #: Hard ceiling on one page of search results. Mealie will happily return the
 #: whole library in one reply; nothing reads 2000 recipes, and the reply is the
@@ -65,21 +68,9 @@ def _normalize_ingredient(item: dict, original: str = "") -> dict:
     return payload
 
 
-def _instruction_payload(steps: list[Any]) -> list[dict]:
+def _instruction_payload(steps: list[str]) -> list[dict]:
     """A step needs more than text: the ORM requires ingredientReferences."""
-    out = []
-    for step in steps:
-        if isinstance(step, dict):
-            out.append(
-                {
-                    "title": step.get("title") or "",
-                    "text": step.get("text") or "",
-                    "ingredientReferences": step.get("ingredientReferences") or [],
-                }
-            )
-        else:
-            out.append({"title": "", "text": str(step), "ingredientReferences": []})
-    return out
+    return [{"title": "", "text": str(step), "ingredientReferences": []} for step in steps]
 
 
 def _notes_payload(notes: list[Any]) -> list[dict]:
@@ -164,6 +155,23 @@ def _read_image(path: str) -> tuple[Path, str, bytes]:
     return image, extension, content
 
 
+def _read_images(paths: list[str]) -> list[tuple[Path, str, bytes]]:
+    """Read a bounded collection of images for one multipart AI import."""
+    if len(paths) > MAX_IMPORT_IMAGES:
+        raise ToolError(f"pass at most {MAX_IMPORT_IMAGES} images per import")
+    images: list[tuple[Path, str, bytes]] = []
+    total = 0
+    for path in paths:
+        image = _read_image(path)
+        total += len(image[2])
+        if total > MAX_IMPORT_BYTES:
+            raise ToolError(
+                f"images total {total} bytes; the per-import limit is {MAX_IMPORT_BYTES} bytes"
+            )
+        images.append(image)
+    return images
+
+
 def _created_slug(response: Any, what: str) -> str:
     """Read the slug out of a create response, which is a bare string or a body.
 
@@ -198,14 +206,13 @@ def _created_slug(response: Any, what: str) -> str:
 async def _fetch_recipe(
     client: MealieClient,
     slug: str,
-    full: bool = False,
     fields: list[str] | None = None,
 ) -> dict:
     slug = check_segment(slug, "recipe slug")
     recipe = await client.request(
         "GET", f"/api/recipes/{slug}", not_found=f"recipe {slug!r} not found"
     )
-    if not full and "lastMade" not in recipe and (not fields or "last_made" in fields):
+    if "lastMade" not in recipe and (not fields or "last_made" in fields):
         # Mealie 3.30 dropped lastMade from the recipe; the household's view of
         # the recipe still carries it (and has since 2.0). Best effort: a
         # recipe without its cooking date beats no recipe.
@@ -214,7 +221,7 @@ async def _fetch_recipe(
             recipe = {**recipe, "lastMade": (summary or {}).get("lastMade")}
         except MealieError:
             pass
-    return shape.pick(recipe if full else shape.recipe_detail(recipe), fields)
+    return shape.pick(shape.recipe_detail(recipe), fields)
 
 
 async def _read_created_recipe(client: MealieClient, slug: str) -> dict:
@@ -338,25 +345,24 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
         return shaped
 
     @mcp.tool
-    async def get_recipe(slug: str, full: bool = False, fields: list[str] | None = None) -> dict:
+    async def get_recipe(slug: str, fields: list[str] | None = None) -> dict:
         """Get one recipe by slug.
 
-        Returns a trimmed view by default: ingredients, instructions, times,
-        tags, source, rating, notes. Pass full=true for the raw Mealie payload
-        (nutrition, assets, settings) — it is several times larger.
+        Returns a trimmed view: ingredients, instructions, times, tags, source,
+        rating, and notes.
 
         Pass fields to narrow it further, e.g. fields=["ingredients"] when you
         only need a shopping list. Valid with the default view: name, slug,
         description, yield, prep_time, cook_time, total_time, ingredients,
         instructions, tags, categories, tools, source_url, rating, notes.
         """
-        if fields and not full:
+        if fields:
             unknown = [f for f in fields if f not in shape.DETAIL_FIELDS]
             if unknown:
                 raise ToolError(
                     f"unknown fields {unknown} — valid fields are {', '.join(shape.DETAIL_FIELDS)}"
                 )
-        return await _fetch_recipe(get_client(), slug, full, fields)
+        return await _fetch_recipe(get_client(), slug, fields)
 
     @mcp.tool
     async def suggest_recipes(
@@ -372,9 +378,20 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
         missing ones listed.
         """
         client = get_client()
+        limit = min(max(limit, 1), MAX_SEARCH_LIMIT)
         params: dict[str, Any] = {"limit": limit, "maxMissingFoods": max_missing_foods}
+        unknown_foods: list[str] = []
         if foods:
-            resolved, _ = await client.resolve_taxonomy("foods", foods, create_missing=False)
+            # Like search_recipes: one unknown ingredient must not discard the
+            # foods Mealie does know, and must not fail the whole call.
+            resolved, unknown_foods = await client.taxonomy_lookup("foods", foods)
+            if not resolved:
+                return {
+                    "items": [],
+                    "count": 0,
+                    "note": "none of the requested foods exist in Mealie: "
+                    + ", ".join(unknown_foods),
+                }
             params["foods"] = [f["id"] for f in resolved]
         if tools:
             resolved, _ = await client.resolve_taxonomy("tools", tools, create_missing=False)
@@ -389,7 +406,14 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
             }
             for entry in result.get("items") or []
         ]
-        return {"items": items, "count": len(items)}
+        shaped = {"items": items, "count": len(items)}
+        if unknown_foods:
+            shaped["note"] = (
+                "foods not found in Mealie: "
+                + ", ".join(unknown_foods)
+                + "; suggested from the known foods only"
+            )
+        return shaped
 
     if read_only:
         return
@@ -684,8 +708,13 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
         slug = check_segment(slug, "recipe slug")
         client = get_client()
         # Resolve before deleting: the fallback needs the UUID, and after a
-        # half-failed delete the slug may no longer read back.
-        recipe_id = await client.recipe_id(slug)
+        # half-failed delete the slug may no longer read back. Read it fresh
+        # rather than from the slug cache: if a rename and a slug reuse happened
+        # within the cache's TTL, the cached id belongs to a different recipe.
+        recipe = await client.request(
+            "GET", f"/api/recipes/{slug}", not_found=f"recipe {slug!r} not found"
+        )
+        recipe_id = recipe["id"]
         try:
             await client.request(
                 "DELETE", f"/api/recipes/{slug}", not_found=f"recipe {slug!r} not found"
@@ -757,7 +786,7 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
         """
         if not paths:
             raise ToolError("paths is empty — nothing to import")
-        images = [_read_image(path) for path in paths]
+        images = _read_images(paths)
         files = [("images", (image.name, content)) for image, _, content in images]
         data = {"translateLanguage": language} if language else None
         client = get_client()

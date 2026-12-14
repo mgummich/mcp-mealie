@@ -121,7 +121,6 @@ def recipe_detail(recipe: dict) -> dict:
     """Shape the curated read view of one recipe.
 
     This is the cut that turns a 2-3k-token payload into a few hundred.
-    The raw payload is still reachable via get_recipe(full=true).
 
     Args:
         recipe: A raw Mealie recipe object.

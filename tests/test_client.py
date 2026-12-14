@@ -126,6 +126,18 @@ async def test_a_timeout_says_overloaded_rather_than_unreachable(client):
 
 
 @respx.mock
+async def test_a_write_timeout_warns_that_the_write_may_have_landed(client):
+    route = respx.post(f"{BASE}/api/recipes").mock(side_effect=httpx.ReadTimeout("slow"))
+
+    with pytest.raises(ToolError, match="may already have gone through") as caught:
+        await client.request("POST", "/api/recipes", json={"name": "Stew"})
+
+    # Writes stay unretried; the warning is what prevents a caller's own retry.
+    assert route.call_count == 1
+    assert "check before retrying" in str(caught.value)
+
+
+@respx.mock
 async def test_get_retries_then_succeeds(client):
     route = respx.get(f"{BASE}/api/recipes").mock(
         side_effect=[httpx.ConnectError("boom"), httpx.Response(200, json={"items": []})]
@@ -216,6 +228,16 @@ async def test_recipe_id_is_fetched_once_then_cached(client):
 
 
 @respx.mock
+async def test_recipe_id_rejects_a_server_value_that_is_not_one_segment(client):
+    respx.get(f"{BASE}/api/recipes/roast").mock(
+        return_value=httpx.Response(200, json={"id": "timeline/events", "slug": "roast"})
+    )
+
+    with pytest.raises(ToolError, match=r"recipe id.*single path segment"):
+        await client.recipe_id("roast")
+
+
+@respx.mock
 async def test_user_id_is_fetched_once_then_cached(client):
     route = respx.get(f"{BASE}/api/users/self").mock(
         return_value=httpx.Response(200, json={"id": "u1", "username": "mo"})
@@ -258,6 +280,58 @@ async def test_taxonomy_creates_missing_names_and_reports_them(client):
     # Second call is served from cache, not created again.
     _, created_again = await client.resolve_taxonomy("tags", ["Quick"])
     assert created_again == []
+    assert create.call_count == 1
+
+
+@respx.mock
+async def test_concurrent_taxonomy_resolution_creates_a_missing_name_once(client):
+    respx.get(f"{BASE}/api/organizers/tags").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+    create = respx.post(f"{BASE}/api/organizers/tags").mock(
+        return_value=httpx.Response(
+            201, json={"id": "t2", "name": "Weeknight", "slug": "weeknight"}
+        )
+    )
+
+    first, second = await asyncio.gather(
+        client.resolve_taxonomy("tags", ["Weeknight"]),
+        client.resolve_taxonomy("tags", ["Weeknight"]),
+    )
+
+    assert create.call_count == 1
+    assert sum(len(created) for _, created in (first, second)) == 1
+    assert first[0][0]["slug"] == second[0][0]["slug"] == "weeknight"
+
+
+@respx.mock
+async def test_taxonomy_lookup_shares_the_snapshot_lock_with_creation(client, monkeypatch):
+    loads = 0
+    first_load_started = asyncio.Event()
+    release_loads = asyncio.Event()
+
+    async def blocked_items(resource):
+        nonlocal loads
+        loads += 1
+        first_load_started.set()
+        await release_loads.wait()
+        return []
+
+    monkeypatch.setattr(client, "taxonomy_items", blocked_items)
+    create = respx.post(f"{BASE}/api/organizers/tags").mock(
+        return_value=httpx.Response(
+            201, json={"id": "t2", "name": "Weeknight", "slug": "weeknight"}
+        )
+    )
+
+    resolve = asyncio.create_task(client.resolve_taxonomy("tags", ["Weeknight"]))
+    await first_load_started.wait()
+    lookup = asyncio.create_task(client.taxonomy_lookup("tags", ["Weeknight"]))
+    await asyncio.sleep(0)
+    release_loads.set()
+    await asyncio.gather(resolve, lookup)
+
+    assert loads == 1
     assert create.call_count == 1
 
 

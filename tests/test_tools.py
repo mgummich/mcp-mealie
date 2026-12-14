@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import time
+from datetime import date
+from datetime import time as datetime_time
 
 import httpcore
 import httpx
@@ -15,7 +19,7 @@ from fastmcp.exceptions import ToolError
 
 from mealie_mcp.config import Config
 from mealie_mcp.server import build_server, probe
-from mealie_mcp.tools import library
+from mealie_mcp.tools import feedback, library, recipes
 from mealie_mcp.tools.recipes import _instruction_payload, _normalize_ingredient
 
 BASE = "https://mealie.test"
@@ -254,6 +258,32 @@ async def test_delete_recipe_falls_back_to_the_bulk_endpoint_on_a_500():
     assert result["deleted"] == "roast"
     assert "bulk endpoint" in result["note"]
     assert json.loads(bulk.calls.last.request.content)["recipes"] == ["r1"]
+
+
+@respx.mock
+async def test_delete_recipe_looks_up_the_id_fresh_instead_of_from_the_slug_cache():
+    # A rename plus slug reuse within the cache's TTL would otherwise point the
+    # bulk fallback at a different recipe than the one named.
+    respx.get(f"{BASE}/api/recipes/roast").mock(
+        side_effect=[
+            httpx.Response(200, json={"id": "stale", "slug": "roast"}),
+            httpx.Response(200, json={"id": "current", "slug": "roast"}),
+        ]
+    )
+    respx.get(f"{BASE}/api/recipes/timeline/events").mock(
+        return_value=httpx.Response(200, json={"items": [], "total": 0})
+    )
+    respx.delete(f"{BASE}/api/recipes/roast").mock(return_value=httpx.Response(500))
+    bulk = respx.post(f"{BASE}/api/recipes/bulk-actions/delete").mock(
+        return_value=httpx.Response(200, json={})
+    )
+
+    async with Client(build_server(config())) as client:
+        # Prime the slug cache with the stale id.
+        await client.call_tool("get_recipe_timeline", {"slug": "roast"})
+        await client.call_tool("delete_recipe", {"slug": "roast", "confirm_slug": "roast"})
+
+    assert json.loads(bulk.calls.last.request.content)["recipes"] == ["current"]
 
 
 @respx.mock
@@ -628,6 +658,40 @@ async def test_taxonomy_merge_sends_the_resource_specific_keys():
     assert data(result)["merged"] == "u1"
 
 
+@respx.mock
+async def test_taxonomy_merge_refuses_the_same_id_on_both_sides():
+    merge = respx.put(f"{BASE}/api/units/merge")
+
+    async with Client(build_server(config())) as client:
+        with pytest.raises(ToolError, match="same"):
+            await client.call_tool(
+                "manage_taxonomy",
+                {"resource": "units", "action": "merge", "item_id": "u1", "merge_into": "u1"},
+            )
+
+    assert not merge.called
+
+
+@respx.mock
+async def test_taxonomy_batch_is_capped_before_any_write():
+    create = respx.post(f"{BASE}/api/foods").mock(
+        return_value=httpx.Response(201, json={"id": "f1", "name": "Food"})
+    )
+
+    async with Client(build_server(config())) as client:
+        with pytest.raises(ToolError, match="cap is 25"):
+            await client.call_tool(
+                "manage_taxonomy",
+                {
+                    "resource": "foods",
+                    "action": "create",
+                    "items": [{"name": f"Food {index}"} for index in range(26)],
+                },
+            )
+
+    assert not create.called
+
+
 async def test_taxonomy_merge_is_refused_where_mealie_has_no_endpoint():
     async with Client(build_server(config())) as client:
         with pytest.raises(ToolError, match="only supported for foods, units"):
@@ -785,6 +849,45 @@ async def test_import_recipe_from_images_rejects_an_empty_list():
     async with Client(build_server(config())) as client:
         with pytest.raises(ToolError, match="nothing to import"):
             await client.call_tool("import_recipe_from_images", {"paths": []})
+
+
+@respx.mock
+async def test_import_recipe_from_images_caps_the_number_of_files(tmp_path, monkeypatch):
+    photos = []
+    for index in range(3):
+        photo = tmp_path / f"{index}.jpg"
+        photo.write_bytes(b"image")
+        photos.append(str(photo))
+    monkeypatch.setattr(recipes, "MAX_IMPORT_IMAGES", 2, raising=False)
+    upload = respx.post(f"{BASE}/api/recipes/create/ai").mock(
+        return_value=httpx.Response(201, json="a-recipe")
+    )
+
+    async with Client(build_server(config())) as client:
+        with pytest.raises(ToolError, match="at most 2"):
+            await client.call_tool("import_recipe_from_images", {"paths": photos})
+
+    assert not upload.called
+
+
+@respx.mock
+async def test_import_recipe_from_images_caps_aggregate_bytes(tmp_path, monkeypatch):
+    first = tmp_path / "one.jpg"
+    second = tmp_path / "two.jpg"
+    first.write_bytes(b"123")
+    second.write_bytes(b"456")
+    monkeypatch.setattr(recipes, "MAX_IMPORT_BYTES", 5, raising=False)
+    upload = respx.post(f"{BASE}/api/recipes/create/ai").mock(
+        return_value=httpx.Response(201, json="a-recipe")
+    )
+
+    async with Client(build_server(config())) as client:
+        with pytest.raises(ToolError, match=r"total.*5 bytes"):
+            await client.call_tool(
+                "import_recipe_from_images", {"paths": [str(first), str(second)]}
+            )
+
+    assert not upload.called
 
 
 @respx.mock
@@ -1000,6 +1103,13 @@ async def test_tool_results_are_not_sent_twice():
     assert result.structured_content is None
     # A declared output schema is what obliges the server to send one.
     assert not any(schemas)
+
+
+async def test_get_recipe_has_no_raw_response_escape_hatch():
+    async with Client(build_server(config())) as client:
+        tool = next(t for t in await client.list_tools() if t.name == "get_recipe")
+
+    assert "full" not in tool.input_schema["properties"]
 
 
 @respx.mock
@@ -1387,6 +1497,28 @@ async def test_add_shopping_item_sends_quantity_zero_so_display_is_plain_text():
 
 
 @respx.mock
+async def test_add_shopping_item_returns_the_row_when_mealie_merges_it():
+    # Adding an item identical to an unchecked one already on the list merges
+    # the two. The row is in updatedItems and createdItems is empty; the write
+    # still succeeded, so this must not read as an IndexError.
+    respx.post(f"{BASE}/api/households/shopping/items").mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "createdItems": [],
+                "updatedItems": [{"id": "i1", "display": "milk", "checked": False}],
+                "deletedItems": [],
+            },
+        )
+    )
+
+    async with Client(build_server(config())) as client:
+        result = await client.call_tool("add_shopping_item", {"list_id": "l1", "item": "milk"})
+
+    assert data(result) == {"item_id": "i1", "item": "milk", "checked": False}
+
+
+@respx.mock
 async def test_update_shopping_item_merges_onto_the_current_row():
     respx.get(f"{BASE}/api/households/shopping/items/i1").mock(
         return_value=httpx.Response(
@@ -1629,6 +1761,29 @@ async def test_add_shopping_item_sends_a_list_in_one_bulk_request():
     }
 
 
+@respx.mock
+async def test_add_shopping_item_counts_merged_items_in_a_batch():
+    # A batch can contain both new rows and merges into rows already there.
+    respx.post(f"{BASE}/api/households/shopping/items/create-bulk").mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "createdItems": [{"id": "i2", "display": "1 bunch cilantro"}],
+                "updatedItems": [{"id": "i1", "display": "milk", "checked": False}],
+                "deletedItems": [],
+            },
+        )
+    )
+
+    async with Client(build_server(config())) as client:
+        result = await client.call_tool(
+            "add_shopping_item", {"list_id": "l1", "item": ["milk", "1 bunch cilantro"]}
+        )
+
+    assert data(result)["count"] == 2
+    assert {item["item_id"] for item in data(result)["items"]} == {"i1", "i2"}
+
+
 @pytest.mark.parametrize(
     ("tool", "args", "match"),
     [
@@ -1718,6 +1873,26 @@ async def test_suggest_recipes_resolves_names_to_ids_and_lists_what_is_missing()
     assert item["slug"] == "fried-rice"
     assert item["missing_foods"] == ["Egg"]
     assert "missing_tools" not in item or item["missing_tools"] == []
+
+
+@respx.mock
+async def test_suggest_recipes_keeps_known_foods_when_one_is_unknown():
+    respx.get(f"{BASE}/api/foods").mock(
+        return_value=httpx.Response(200, json={"items": [{"id": "f1", "name": "Rice"}]})
+    )
+    suggestions = respx.get(f"{BASE}/api/recipes/suggestions").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+
+    async with Client(build_server(config())) as client:
+        result = await client.call_tool(
+            "suggest_recipes", {"foods": ["rice", "sumac"], "limit": 500}
+        )
+
+    params = suggestions.calls.last.request.url.params
+    assert params["foods"] == "f1"
+    assert params["limit"] == "100"
+    assert "sumac" in data(result)["note"]
 
 
 @respx.mock
@@ -1825,7 +2000,7 @@ async def test_get_recipe_cannot_escape_the_recipe_endpoint():
 
     async with Client(build_server(config(read_only=True))) as client:
         with pytest.raises(ToolError, match="single path segment"):
-            await client.call_tool("get_recipe", {"slug": "../users/self", "full": True})
+            await client.call_tool("get_recipe", {"slug": "../users/self"})
 
     assert users.call_count == 0
 
@@ -1839,7 +2014,7 @@ async def test_a_literal_slash_in_a_slug_cannot_reach_another_route(read_only):
 
     async with Client(build_server(config(read_only=read_only))) as client:
         with pytest.raises(ToolError, match="single path segment"):
-            await client.call_tool("get_recipe", {"slug": "timeline/events", "full": True})
+            await client.call_tool("get_recipe", {"slug": "timeline/events"})
 
     assert not timeline.called
 
@@ -2164,11 +2339,49 @@ async def test_mark_recipe_made_accepts_a_plain_date():
         return_value=httpx.Response(200, json={})
     )
 
+    from datetime import UTC, datetime
+
+    expected = datetime.combine(date(2026, 1, 2), datetime_time(12)).astimezone(UTC)
+    timestamp = expected.strftime("%Y-%m-%dT%H:%M:%SZ")
+
     async with Client(build_server(config())) as client:
         result = await client.call_tool("mark_recipe_made", {"slug": "roast", "when": "2026-01-02"})
 
-    assert json.loads(patch.calls.last.request.content) == {"timestamp": "2026-01-02T00:00:00Z"}
-    assert data(result) == {"slug": "roast", "last_made": "2026-01-02T00:00:00Z"}
+    assert json.loads(patch.calls.last.request.content) == {"timestamp": timestamp}
+    assert data(result) == {"slug": "roast", "last_made": timestamp}
+
+
+@respx.mock
+async def test_mark_recipe_made_treats_a_naive_datetime_as_local_time():
+    patch = respx.patch(f"{BASE}/api/recipes/roast/last-made").mock(
+        return_value=httpx.Response(200, json={})
+    )
+
+    from datetime import UTC, datetime
+
+    when = "2026-01-02T09:30:00"
+    expected = datetime.fromisoformat(when).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async with Client(build_server(config())) as client:
+        result = await client.call_tool("mark_recipe_made", {"slug": "roast", "when": when})
+
+    assert json.loads(patch.calls.last.request.content) == {"timestamp": expected}
+    assert data(result) == {"slug": "roast", "last_made": expected}
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires POSIX timezone control")
+def test_mark_recipe_made_keeps_a_plain_date_in_utc_plus_14():
+    original = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = "Pacific/Kiritimati"
+        time.tzset()
+        assert feedback._timestamp("2026-01-02") == "2026-01-01T22:00:00Z"
+    finally:
+        if original is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = original
+        time.tzset()
 
 
 async def test_mark_recipe_made_rejects_an_unparseable_when():
@@ -2489,6 +2702,27 @@ async def test_library_stats_uses_mealies_own_counts_instead_of_sweeping():
     ]
     assert data(result)["sweep_complete"] is True
     assert "recipes_scanned" not in data(result)
+
+
+@respx.mock
+async def test_library_stats_does_not_sweep_when_the_resource_is_empty():
+    respx.get(f"{BASE}/api/foods").mock(
+        return_value=httpx.Response(200, json={"items": [], "total": 0})
+    )
+    recipes = respx.get(f"{BASE}/api/recipes")
+
+    async with Client(build_server(config())) as client:
+        result = await client.call_tool("library_stats", {"resource": "foods"})
+
+    assert not recipes.called
+    assert data(result) == {
+        "resource": "foods",
+        "items": [],
+        "count": 0,
+        "used": 0,
+        "unused": 0,
+        "sweep_complete": True,
+    }
 
 
 @respx.mock

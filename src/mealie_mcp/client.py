@@ -164,6 +164,10 @@ class MealieClient:
             follow_redirects=True,
         )
         self._request_slots = asyncio.Semaphore(max_concurrency)
+        # Held around resolve_taxonomy's check-and-create loop: two concurrent
+        # callers adding the same new tag would otherwise both miss the cache
+        # and POST it, creating a duplicate or failing the second call.
+        self._taxonomy_lock = asyncio.Lock()
         self._slug_ids: dict[str, str] = {}
         self._taxonomy: dict[str, dict[str, dict]] = {}
         self._details: dict[str, dict] = {}
@@ -230,7 +234,7 @@ class MealieClient:
                 if attempt + 1 < attempts:
                     await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
                     continue
-                raise ToolError(self._unreachable(exc)) from exc
+                raise ToolError(self._unreachable(exc, method)) from exc
 
             if response.status_code >= 500 and attempt + 1 < attempts:
                 await asyncio.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
@@ -246,21 +250,28 @@ class MealieClient:
 
         raise AssertionError("unreachable: the last attempt always returns or raises")
 
-    def _unreachable(self, exc: Exception) -> str:
+    def _unreachable(self, exc: Exception, method: str) -> str:
         """Word a transport failure for whichever of the two causes it was.
 
         A timeout is not unreachability: Mealie is answering the socket but not
         the request, which is what an instance under more parallel load than
         its database pool can serve looks like from here. Saying "unreachable"
         there sends people to check their URL and their network.
+
+        A non-GET can have landed before the connection failed — Mealie has no
+        idempotency key — so the message must warn against a blind retry.
         """
         if isinstance(exc, httpx.TimeoutException):
-            return (
+            message = (
                 f"Mealie did not answer within {TIMEOUT_SECONDS:g}s at {self.url} — it is "
                 "reachable but slow, which is what an overloaded instance does. Lower "
                 "MEALIE_MAX_CONCURRENCY if several tools are running at once."
             )
-        return f"Mealie unreachable at {self.url}: {exc}"
+        else:
+            message = f"Mealie unreachable at {self.url}: {exc}"
+        if method != "GET":
+            message += " The write may already have gone through — check before retrying."
+        return message
 
     def _handle(self, response: httpx.Response, not_found: str | None) -> Any:
         status = response.status_code
@@ -334,7 +345,7 @@ class MealieClient:
             recipe = await self.request(
                 "GET", f"/api/recipes/{slug}", not_found=f"recipe {slug!r} not found"
             )
-            self._slug_ids[slug] = recipe["id"]
+            self._slug_ids[slug] = check_segment(recipe["id"], "recipe id")
         return self._slug_ids[slug]
 
     async def user_id(self) -> str:
@@ -377,20 +388,21 @@ class MealieClient:
             return [], []
 
         path = TAXONOMY_PATHS[resource]
-        await self._load_taxonomy(resource)
-        known = self._taxonomy[resource]
+        async with self._taxonomy_lock:
+            await self._load_taxonomy(resource)
+            known = self._taxonomy[resource]
 
-        resolved: list[dict] = []
-        created: list[str] = []
-        for name in names:
-            key = name.casefold()
-            if key not in known:
-                if not create_missing:
-                    raise ToolError(f"{resource[:-1]} {name!r} does not exist")
-                known[key] = await self.request("POST", path, json={"name": name})
-                created.append(name)
-            resolved.append(writable(known[key]))
-        return resolved, created
+            resolved: list[dict] = []
+            created: list[str] = []
+            for name in names:
+                key = name.casefold()
+                if key not in known:
+                    if not create_missing:
+                        raise ToolError(f"{resource[:-1]} {name!r} does not exist")
+                    known[key] = await self.request("POST", path, json={"name": name})
+                    created.append(name)
+                resolved.append(writable(known[key]))
+            return resolved, created
 
     async def taxonomy_lookup(
         self, resource: str, names: list[str]
@@ -415,8 +427,7 @@ class MealieClient:
         """
         if not names:
             return [], []
-        await self._load_taxonomy(resource)
-        known = self._taxonomy[resource]
+        known = await self._taxonomy_snapshot(resource)
         resolved: list[dict] = []
         missing: list[str] = []
         for name in names:
@@ -444,8 +455,7 @@ class MealieClient:
         """
         if not names:
             return []
-        await self._load_taxonomy(resource)
-        known = self._taxonomy[resource]
+        known = await self._taxonomy_snapshot(resource)
         return [item["name"] if (item := known.get(n.casefold())) else n for n in names]
 
     async def taxonomy_slugs(self, resource: str, names: list[str]) -> list[str]:
@@ -464,8 +474,7 @@ class MealieClient:
         """
         if not names:
             return []
-        await self._load_taxonomy(resource)
-        known = self._taxonomy[resource]
+        known = await self._taxonomy_snapshot(resource)
         return [
             item["slug"] if (item := known.get(name.casefold())) else slugify(name)
             for name in names
@@ -507,6 +516,12 @@ class MealieClient:
                 for item in await self.taxonomy_items(resource)
                 if item.get("name")
             }
+
+    async def _taxonomy_snapshot(self, resource: str) -> dict[str, dict]:
+        """Load one taxonomy once while creations use the same cache lock."""
+        async with self._taxonomy_lock:
+            await self._load_taxonomy(resource)
+            return dict(self._taxonomy[resource])
 
     # ---------------------------------------------------------- library sweep
 

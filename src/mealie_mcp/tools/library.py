@@ -98,6 +98,18 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
 
         client = get_client()
         items = await client.taxonomy_items(resource)
+        if not items:
+            # all([]) is True, so without this the stats for an empty resource
+            # look "already counted" and then fall through to a full sweep of
+            # every recipe to count nothing.
+            return {
+                "resource": resource,
+                "items": [],
+                "count": 0,
+                "used": 0,
+                "unused": 0,
+                "sweep_complete": True,
+            }
 
         counts: Counter[str] = Counter()
         failed = 0

@@ -25,6 +25,8 @@ PARSERS = ("nlp", "brute", "openai")
 #: aliases, so 200 of them is a 12k-token reply for a question that is almost
 #: always answered by the first few rows or by search.
 PAGE_SIZE = 50
+#: Iterative writes have no Mealie bulk endpoint, so bound one tool call.
+MAX_BATCH = 25
 #: Per-item keys accepted inside the batch `items` list.
 ITEM_KEYS = ("name", "item_id", "data", "merge_into")
 
@@ -85,6 +87,8 @@ async def _apply(
             )
         if not item_id or not merge_into:
             raise ToolError("merge requires item_id (the loser) and merge_into (the keeper)")
+        if item_id == merge_into:
+            raise ToolError("item_id and merge_into are the same")
         method, from_key, to_key = MERGE_KEYS[resource]
         try:
             merged = await client.request(
@@ -244,6 +248,11 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
 
         if not items:
             raise ToolError("items is empty — nothing to do")
+        if len(items) > MAX_BATCH:
+            raise ToolError(
+                f"items has {len(items)} entries; the cap is {MAX_BATCH} per call. "
+                "Split it across calls."
+            )
 
         results: list[dict] = []
         errors: list[dict] = []

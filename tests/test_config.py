@@ -60,6 +60,23 @@ def test_url_without_a_scheme_is_rejected(monkeypatch):
         Config.from_env()
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:super-secret@mealie.test",
+        "https://mealie.test?token=super-secret",
+        "https://mealie.test#super-secret",
+    ],
+)
+def test_url_rejects_components_that_can_leak_credentials(monkeypatch, url):
+    set_env(monkeypatch, MEALIE_URL=url)
+
+    with pytest.raises(ConfigError) as caught:
+        Config.from_env()
+
+    assert "super-secret" not in str(caught.value)
+
+
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
 def test_truthy_spellings(monkeypatch, value):
     set_env(monkeypatch, MEALIE_READ_ONLY=value)
