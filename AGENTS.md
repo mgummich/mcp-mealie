@@ -156,7 +156,7 @@ Mealie 3.0+; the startup probe refuses 2.x and older. CI runs the integration
 suite against 3.25.1 and 3.33.0, and those two versions are the entire
 basis of the claim — do not widen it in prose without widening the matrix.
 3.29+/3.30+ features are listed in `docs/ARCHITECTURE.md`.
-Python 3.11-3.13.
+Python 3.11-3.15.
 
 ## Definition of done
 
