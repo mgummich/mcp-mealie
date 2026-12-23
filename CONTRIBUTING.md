@@ -6,7 +6,7 @@ One path, top to bottom. Everything here is copy-pasteable.
 
 - [`uv`](https://docs.astral.sh/uv/) — the only thing you install globally; it
   manages Python and the virtualenv.
-- Python 3.11, 3.12, or 3.13 (uv will fetch one if you have none).
+- Python 3.11 through 3.15 (uv will fetch one if you have none).
 - Docker, for the integration suite only. Unit tests need nothing.
 
 ## Setup
@@ -69,7 +69,7 @@ MEALIE_TEST_VERSION=v3.25.1 ./scripts/integration.sh # last before 3.29's reshap
 ```
 
 CI runs the same checks: the fast gate is `ci.yml`'s `unit` job, across Python
-3.11-3.13; the two integration commands are its `integration` matrix.
+3.11-3.15; the two integration commands are its `integration` matrix.
 
 `ruff format .` (no `--check`) is the one that rewrites files.
 

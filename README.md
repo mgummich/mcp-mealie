@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/tag/mgummich/mcp-mealie?label=release)](https://github.com/mgummich/mcp-mealie/releases)
 [![CI](https://github.com/mgummich/mcp-mealie/actions/workflows/ci.yml/badge.svg)](https://github.com/mgummich/mcp-mealie/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](pyproject.toml)
+[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docs](https://img.shields.io/badge/docs-github.io-blue)](https://mgummich.github.io/mcp-mealie/)
 

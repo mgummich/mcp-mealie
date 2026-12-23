@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Python 3.14 and 3.15 are supported and tested in CI**, alongside 3.11-3.13.
+
 ### Removed
 
 - **Mealie 2.x is no longer supported; the minimum is now 3.0.** The startup

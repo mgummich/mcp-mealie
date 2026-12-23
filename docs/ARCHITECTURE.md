@@ -230,7 +230,7 @@ The 3.29/3.30 shape changes are absorbed in the shaper and `_fetch_recipe`:
 times fall back to the `*TimeSeconds` fields, and `last_made` falls back to
 `/api/households/self/recipes/{slug}`, which every supported version has.
 
-Python 3.11-3.13, all three in CI.
+Python 3.11-3.15, all five in CI.
 
 ## Version and release
 
