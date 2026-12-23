@@ -41,6 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mark_recipe_made` treats a bare date as noon UTC, so "made on Jan 2" no
   longer records Jan 1 west of UTC, and treats a datetime with no zone as local
   time rather than UTC, matching the meal-plan tools.
+- Image uploads and `import_recipe_from_images` refuse a symlinked path, so a
+  file named `photo.png` cannot smuggle any other readable file into Mealie.
+- `bulk_tag_recipes` accepts at most 2000 slugs per call, the same bound as a
+  library sweep.
+- Startup logs a warning when `MEALIE_URL` uses `http://` or
+  `MEALIE_VERIFY_SSL=false`, since the API token then travels unprotected.
+- A test now proves the link checker's DNS pinning is actually installed, so an
+  httpx/httpcore internals change cannot silently disable it.
 - A write that times out now says the write may already have gone through, so
   it cannot be mistaken for a safe failure and retried into a duplicate.
 - `delete_recipe` resolves the recipe ID fresh before its bulk fallback,

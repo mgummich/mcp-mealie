@@ -11,7 +11,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
 from .. import shape
-from ..client import MealieClient, MealieError, check_segment, writable
+from ..client import MAX_LIBRARY_RECIPES, MealieClient, MealieError, check_segment, writable
 
 GetClient = Callable[[], MealieClient]
 
@@ -29,6 +29,9 @@ MAX_IMPORT_BYTES = 50 * 1024 * 1024
 #: whole library in one reply; nothing reads 2000 recipes, and the reply is the
 #: expensive part. Paginate instead.
 MAX_SEARCH_LIMIT = 100
+
+#: Ceiling on recipes in one bulk tag call; the same bound as a library sweep.
+MAX_BULK_RECIPES = MAX_LIBRARY_RECIPES
 
 
 def _normalize_ingredient(item: dict, original: str = "") -> dict:
@@ -142,6 +145,9 @@ def _read_image(path: str) -> tuple[Path, str, bytes]:
             f"{path!r} is not an image Mealie accepts ({', '.join(sorted(IMAGE_EXTENSIONS))})"
         )
     try:
+        # A symlink named photo.png can point at any file the server can read.
+        if image.is_symlink():
+            raise ToolError(f"{path!r} is a symlink — pass the image file itself")
         if not image.is_file():
             raise ToolError(f"{path!r} is not a regular file")
         size = image.stat().st_size
@@ -652,6 +658,8 @@ def register(mcp: FastMCP, get_client: GetClient, read_only: bool) -> None:
         """
         if not slugs:
             raise ToolError("slugs is empty — nothing to tag")
+        if len(slugs) > MAX_BULK_RECIPES:
+            raise ToolError(f"pass at most {MAX_BULK_RECIPES} slugs per call")
         if not tags and not categories:
             raise ToolError("pass tags, categories, or both")
 
