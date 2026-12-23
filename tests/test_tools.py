@@ -138,13 +138,14 @@ async def test_random_meal_plan_caps_the_range():
             )
 
 
+@pytest.mark.parametrize("version", ["v1.12.0", "v2.8.0"])
 @respx.mock
-async def test_probe_refuses_mealie_1x():
+async def test_probe_refuses_mealie_before_3(version):
     from mealie_mcp.client import MealieClient
     from mealie_mcp.config import ConfigError
 
     respx.get(f"{BASE}/api/app/about").mock(
-        return_value=httpx.Response(200, json={"version": "v1.12.0"})
+        return_value=httpx.Response(200, json={"version": version})
     )
     client = MealieClient(BASE, "tok")
     try:
@@ -159,14 +160,14 @@ async def test_probe_reports_version_and_user():
     from mealie_mcp.client import MealieClient
 
     respx.get(f"{BASE}/api/app/about").mock(
-        return_value=httpx.Response(200, json={"version": "v2.8.0"})
+        return_value=httpx.Response(200, json={"version": "v3.0.0"})
     )
     respx.get(f"{BASE}/api/users/self").mock(
         return_value=httpx.Response(200, json={"username": "chef"})
     )
     client = MealieClient(BASE, "tok")
     try:
-        assert await probe(client) == ("v2.8.0", "chef")
+        assert await probe(client) == ("v3.0.0", "chef")
     finally:
         await client.aclose()
 
@@ -183,7 +184,7 @@ async def test_startup_warns_when_the_token_travels_unprotected(caplog, url, ver
     from mealie_mcp.server import _verify
 
     respx.get(f"{url}/api/app/about").mock(
-        return_value=httpx.Response(200, json={"version": "v2.8.0"})
+        return_value=httpx.Response(200, json={"version": "v3.33.0"})
     )
     respx.get(f"{url}/api/users/self").mock(
         return_value=httpx.Response(200, json={"username": "chef"})
@@ -201,7 +202,7 @@ async def test_startup_is_quiet_over_verified_https(caplog):
     from mealie_mcp.server import _verify
 
     respx.get(f"{BASE}/api/app/about").mock(
-        return_value=httpx.Response(200, json={"version": "v2.8.0"})
+        return_value=httpx.Response(200, json={"version": "v3.33.0"})
     )
     respx.get(f"{BASE}/api/users/self").mock(
         return_value=httpx.Response(200, json={"username": "chef"})

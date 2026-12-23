@@ -111,15 +111,13 @@ copy `.env.example` to `.env` and fill it in. Real environment variables always
 take precedence over the file.
 
 > [!NOTE]
-> Requires Mealie **2.0 or newer**. The server checks at startup and refuses to
-> run against 1.x, which has no `/api/households` endpoints. CI runs the
-> integration suite against **2.8.0, 3.25.1, and 3.33.0** — the oldest release
-> supported, the last before Mealie restructured recipe times and cooking
-> dates, and the newest stable one — on every push. Two things are 3.x only:
-> `import_recipe_from_images`, and the `snack`, `drink`, and `dessert` meal
-> plan entry types. On 2.x Mealie rejects those itself, with its own message.
-> Newer still: `search_recipes(max_total_minutes=…)` needs 3.29, and merging
-> tools or labels needs 3.30; both say so on older versions. Week-long meal
+> Requires Mealie **3.0 or newer**. The server checks at startup and refuses to
+> run against 2.x and older, which no longer receive security fixes. CI runs the
+> integration suite against **3.25.1 and 3.33.0** — the last release before
+> Mealie restructured recipe times and cooking dates, and the newest stable
+> one — on every push. Newer features: `search_recipes(max_total_minutes=…)`
+> needs 3.29, and merging tools or labels needs 3.30; both say so on older
+> versions. Week-long meal
 > plan entries (`end_date`) and serving `scale` need 3.30 and 3.29; older
 > versions ignore them.
 

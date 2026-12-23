@@ -41,8 +41,6 @@ def _mealie_version() -> tuple[int, int]:
 
 
 MEALIE_VERSION = _mealie_version()
-#: Recipe import from images is a Mealie 3.x endpoint; 2.x answers 405.
-needs_mealie_3 = pytest.mark.skipif(MEALIE_VERSION < (3, 0), reason="needs Mealie 3.x")
 #: Week-long plan entries, tool/label merge, and recipeCount on foods/tools.
 needs_mealie_3_30 = pytest.mark.skipif(MEALIE_VERSION < (3, 30), reason="needs Mealie 3.30")
 
@@ -392,7 +390,6 @@ async def test_duplicate_and_meal_plan_update(client):
             await client.call_tool("delete_recipe", {"slug": victim, "confirm_slug": victim})
 
 
-@needs_mealie_3
 async def test_image_import_reports_a_missing_ai_provider(client, tmp_path):
     # The throwaway instance has no AI provider, so this proves the request
     # shape reaches Mealie and that its refusal is passed through readably.
