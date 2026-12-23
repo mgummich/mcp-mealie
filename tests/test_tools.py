@@ -171,6 +171,48 @@ async def test_probe_reports_version_and_user():
         await client.aclose()
 
 
+@pytest.mark.parametrize(
+    ("url", "verify_ssl", "warning"),
+    [
+        ("http://mealie.test", True, "unencrypted"),
+        (BASE, False, "without checking TLS"),
+    ],
+)
+@respx.mock
+async def test_startup_warns_when_the_token_travels_unprotected(caplog, url, verify_ssl, warning):
+    from mealie_mcp.server import _verify
+
+    respx.get(f"{url}/api/app/about").mock(
+        return_value=httpx.Response(200, json={"version": "v2.8.0"})
+    )
+    respx.get(f"{url}/api/users/self").mock(
+        return_value=httpx.Response(200, json={"username": "chef"})
+    )
+
+    with caplog.at_level("WARNING", logger="mealie_mcp"):
+        await _verify(Config(url=url, token="s3cret-token-value", verify_ssl=verify_ssl))
+
+    assert warning in caplog.text
+    assert "s3cret-token-value" not in caplog.text
+
+
+@respx.mock
+async def test_startup_is_quiet_over_verified_https(caplog):
+    from mealie_mcp.server import _verify
+
+    respx.get(f"{BASE}/api/app/about").mock(
+        return_value=httpx.Response(200, json={"version": "v2.8.0"})
+    )
+    respx.get(f"{BASE}/api/users/self").mock(
+        return_value=httpx.Response(200, json={"username": "chef"})
+    )
+
+    with caplog.at_level("WARNING", logger="mealie_mcp"):
+        await _verify(config())
+
+    assert not caplog.records
+
+
 def test_instructions_carry_the_fields_the_orm_requires():
     # A bare {"text": ...} makes Mealie 500 on RecipeInstruction.__init__.
     assert _instruction_payload(["Chop."]) == [
@@ -888,6 +930,39 @@ async def test_import_recipe_from_images_caps_aggregate_bytes(tmp_path, monkeypa
             )
 
     assert not upload.called
+
+
+@respx.mock
+async def test_import_recipe_from_images_refuses_a_symlink(tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("not for Mealie")
+    link = tmp_path / "photo.png"
+    link.symlink_to(secret)
+    upload = respx.post(f"{BASE}/api/recipes/create/ai").mock(
+        return_value=httpx.Response(201, json="a-recipe")
+    )
+
+    async with Client(build_server(config())) as client:
+        with pytest.raises(ToolError, match="symlink"):
+            await client.call_tool("import_recipe_from_images", {"paths": [str(link)]})
+
+    assert not upload.called
+
+
+@respx.mock
+async def test_bulk_tag_caps_the_number_of_recipes(monkeypatch):
+    monkeypatch.setattr(recipes, "MAX_BULK_RECIPES", 1)
+    tags = respx.get(f"{BASE}/api/organizers/tags").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+
+    async with Client(build_server(config())) as client:
+        with pytest.raises(ToolError, match="at most 1 slugs"):
+            await client.call_tool(
+                "bulk_tag_recipes", {"slugs": ["roast", "stew"], "tags": ["vegan"]}
+            )
+
+    assert not tags.called
 
 
 @respx.mock
@@ -2126,6 +2201,19 @@ async def test_link_backend_refuses_a_non_global_address_without_dialing(monkeyp
         await library._PinnedBackend(inner).connect_tcp("rebind.test", 443)
 
     assert inner.calls == []
+
+
+async def test_link_client_actually_routes_through_the_pinned_backend(monkeypatch):
+    # _PinnedTransport swaps a private httpcore attribute; if httpcore renames
+    # it the swap silently does nothing. Go through the real client to prove it.
+    async def lookup(host):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+
+    monkeypatch.setattr(library, "_lookup", lookup)
+
+    async with library._link_client() as http:
+        with pytest.raises(httpx.ConnectError, match="not globally routable"):
+            await http.head("http://rebind.test/")
 
 
 async def test_link_backend_fails_closed_when_resolution_fails(monkeypatch):

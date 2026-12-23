@@ -181,6 +181,10 @@ async def _verify(config: Config) -> None:
     try:
         version, username = await probe(client)
         log.info("connected to Mealie %s as %s", version, username)
+        if config.url.startswith("http://"):
+            log.warning("MEALIE_URL uses http:// — the API token is sent unencrypted")
+        if not config.verify_ssl:
+            log.warning("MEALIE_VERIFY_SSL=false — the API token is sent without checking TLS")
         if config.read_only:
             log.info("read-only mode: write tools are not registered")
     finally:
