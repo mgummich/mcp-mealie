@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Mealie 2.x is no longer supported; the minimum is now 3.0.** The startup
+  check refuses 2.x and older with a message to upgrade. Mealie 2.x receives no
+  fixes, including the `orjson` security patch in 3.33.0, and two features
+  (`import_recipe_from_images`, the `snack`/`drink`/`dessert` meal plan entry
+  types) never worked on it. CI no longer runs the integration suite against
+  2.8.0; it runs against 3.25.1 and 3.33.0.
+
 ### Changed
 
 - The documentation site is now built with MkDocs (Material) instead of

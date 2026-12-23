@@ -18,7 +18,8 @@ from .tools import admin, cookbooks, feedback, library, mealplan, recipes, shopp
 
 log = logging.getLogger("mealie_mcp")
 
-MIN_MEALIE_MAJOR = 2
+#: Mealie 2.x gets no fixes, including 3.33's orjson security patch.
+MIN_MEALIE_MAJOR = 3
 
 _client: MealieClient | None = None
 
@@ -67,7 +68,7 @@ async def probe(client: MealieClient) -> tuple[str, str]:
         A tuple of (Mealie version, authenticated username) for logging.
 
     Raises:
-        ConfigError: If the Mealie version is older than 2.0.
+        ConfigError: If the Mealie version is older than 3.0.
         ToolError: If the instance is unreachable or the token is rejected.
     """
     about = await client.request("GET", "/api/app/about")
@@ -76,8 +77,8 @@ async def probe(client: MealieClient) -> tuple[str, str]:
     major = version.lstrip("v").split(".")[0]
     if major.isdigit() and int(major) < MIN_MEALIE_MAJOR:
         raise ConfigError(
-            f"Mealie {version} is not supported — this server needs 2.0 or newer "
-            "(1.x has no /api/households endpoints)"
+            f"Mealie {version} is not supported — this server needs 3.0 or newer; "
+            "upgrade Mealie, since older releases no longer receive security fixes"
         )
 
     me = await client.request("GET", "/api/users/self")

@@ -3,8 +3,7 @@
 The README says what the tools are. This is the order to do things in, and the
 handful of behaviors that surprise people on the first run.
 
-Twenty minutes end to end. Requires Mealie 2.0 or newer; 2.x and 3.x both
-work.
+Twenty minutes end to end. Requires Mealie 3.0 or newer.
 
 ## 1. Token and backup
 
@@ -28,7 +27,7 @@ curl -s "$MEALIE_URL/api/app/about"
 
 Your username and `200` is what you want; `401` means the token. The second
 call reports the version — the server reads it at startup and refuses to run
-against 1.x, which has no `/api/households` endpoints.
+against 2.x and older; upgrade Mealie first if it reports one.
 
 ## 2. Connect the server, read-only first
 
